@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<title>Reservar videoperitación</title>
+<title>Reservar cita con el perito</title>
 <style>
   :root {
     --fondo: #f4f6f8; --panel: #ffffff; --texto: #17212b; --suave: #5b6875;
@@ -26,6 +26,7 @@
   .dia, .hora, .btn { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid var(--borde); background: var(--panel); color: var(--texto); }
   .dia { flex: 0 0 auto; padding: 10px 14px; min-height: 48px; text-align: center; }
   .horas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .horas.intervalo { grid-template-columns: repeat(2, 1fr); }
   .hora { padding: 12px 0; font-weight: 600; font-variant-numeric: tabular-nums; }
   .dia[aria-pressed="true"], .hora[aria-pressed="true"] { background: var(--marca); border-color: var(--marca); color: #fff; }
   button:focus-visible { outline: 3px solid var(--marca); outline-offset: 2px; }
@@ -91,8 +92,9 @@
 
     if (estado.cita && !cambiando) { pintarConfirmada(v); return; }
 
-    v.appendChild(texto('h1', cambiando ? 'Cambiar la cita' : 'Reserve su videoperitación'));
+    v.appendChild(texto('h1', cambiando ? 'Cambiar la cita' : (estado.presencial ? 'Reserve la visita del perito' : 'Reserve su videoperitación')));
     v.appendChild(texto('p', estado.perito ? 'Perito: ' + estado.perito : 'Elija el día y la hora que le vengan mejor.', 'sub'));
+    if (estado.presencial) v.appendChild(texto('p', 'El perito pasará por su vivienda en algún momento dentro de la franja de una hora que elija.'));
     if (aviso) v.appendChild(texto('div', aviso, 'aviso'));
 
     if (cambiando) {
@@ -119,10 +121,10 @@
     v.appendChild(dias);
 
     var dia = estado.dias.filter(function (d) { return d.fecha === diaElegido; })[0];
-    v.appendChild(texto('h2', 'Hora'));
-    var horas = texto('div', '', 'horas');
+    v.appendChild(texto('h2', estado.presencial ? 'Franja horaria' : 'Hora'));
+    var horas = texto('div', '', estado.presencial ? 'horas intervalo' : 'horas');
     dia.horas.forEach(function (h) {
-      horas.appendChild(boton(h.hora, 'hora', !!huecoElegido && huecoElegido.id === h.id, function () {
+      horas.appendChild(boton(h.fin ? h.hora + ' – ' + h.fin : h.hora, 'hora', !!huecoElegido && huecoElegido.id === h.id, function () {
         huecoElegido = h; pintar();
       }));
     });
@@ -130,7 +132,7 @@
 
     // Siempre a la vista: desactivado hasta que se elige una hora.
     var accion = texto('div', '', 'accion');
-    accion.appendChild(texto('p', huecoElegido ? dia.etiqueta + ' a las ' + huecoElegido.hora : 'Elija una hora para continuar.', 'resumen'));
+    accion.appendChild(texto('p', huecoElegido ? dia.etiqueta + cuando(huecoElegido) : (estado.presencial ? 'Elija una franja para continuar.' : 'Elija una hora para continuar.'), 'resumen'));
     var confirmacion = boton('Confirmar cita', 'btn principal', null, confirmar);
     confirmacion.disabled = !huecoElegido;
     accion.appendChild(confirmacion);
@@ -138,12 +140,17 @@
     if (huecoElegido) confirmacion.scrollIntoView({ block: 'nearest' });
   }
 
+  // Las visitas presenciales se citan en un intervalo de una hora.
+  function cuando(h) {
+    return h.fin ? ', entre las ' + h.hora + ' y las ' + h.fin : ' a las ' + h.hora;
+  }
+
   function pintarConfirmada(v) {
-    v.appendChild(texto('h1', 'Cita reservada'));
+    v.appendChild(texto('h1', estado.presencial ? 'Visita reservada' : 'Cita reservada'));
     v.appendChild(texto('p', estado.perito ? 'Perito: ' + estado.perito : '', 'sub'));
     if (aviso) v.appendChild(texto('div', aviso, 'aviso'));
     var p = texto('div', '', 'panel cita');
-    p.appendChild(texto('strong', estado.cita.etiqueta + ' a las ' + estado.cita.hora));
+    p.appendChild(texto('strong', estado.cita.etiqueta + cuando(estado.cita)));
     v.appendChild(p);
     if (estado.confirmacion) v.appendChild(texto('p', estado.confirmacion));
     if (estado.cita.puedeCambiar) {
