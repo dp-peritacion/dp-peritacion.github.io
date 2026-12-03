@@ -40,6 +40,11 @@
   .cita strong::first-letter { text-transform: uppercase; }
   .resumen { font-size: 14px; color: var(--suave); margin-bottom: 8px; }
   [hidden] { display: none !important; }
+  .doc { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--borde); }
+  .doc:first-of-type { border-top: 0; }
+  .doc .btn { width: auto; flex: 0 0 auto; padding: 10px 16px; }
+  .ok { background: var(--marca-claro); color: var(--marca); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+  .nota { font-size: 14px; color: var(--suave); margin: 10px 0 0; }
 </style>
 </head>
 <body>
@@ -51,6 +56,15 @@
   var API = 'https://script.google.com/macros/s/AKfycbxIj3iSO2k3fkSs6HwkhiexKyGybbCUyYgQ9UN-j4IuyvxL-UDZ11tNdIR3goMoi5ezRw/exec';
   var TOKEN = new URLSearchParams(location.search).get('t') || '';
   var estado = null, diaElegido = null, huecoElegido = null, cambiando = false, aviso = '';
+  var subiendo = null, avisoDocs = '', errorDocs = '';
+  var MAX_ARCHIVO = 10 * 1024 * 1024;
+  var AVISOS_DOCS = {
+    formato: 'Ese tipo de archivo no se admite. Suba un PDF o una foto.',
+    grande: 'El archivo es demasiado grande (máximo 10 MB).',
+    no_subida: 'Este expediente ya no admite documentos. Contacte con el perito por WhatsApp.',
+    saturado: 'Ha subido muchos archivos seguidos. Inténtelo de nuevo más tarde o envíelos por WhatsApp.',
+    error: 'No se ha podido guardar el archivo. Inténtelo de nuevo.'
+  };
 
   var AVISOS = {
     ocupado: 'Esa hora acaba de reservarse. Elija otra, por favor.',
@@ -83,12 +97,24 @@
   function pintar() {
     var v = document.getElementById('vista');
     v.textContent = '';
+    var docs = estado.documentos;
 
     if (estado.cerrado) {
-      v.appendChild(texto('h1', 'Cita cerrada'));
-      v.appendChild(texto('p', 'Esta cita ya está gestionada. Para cualquier duda, contacte con el perito por WhatsApp.', 'sub'));
+      if (docs) {
+        v.appendChild(texto('h1', 'Documentación'));
+        v.appendChild(texto('p', estado.perito ? 'Perito: ' + estado.perito : '', 'sub'));
+        pintarDocumentos(v, docs);
+      } else {
+        v.appendChild(texto('h1', 'Cita cerrada'));
+        v.appendChild(texto('p', 'Esta cita ya está gestionada. Para cualquier duda, contacte con el perito por WhatsApp.', 'sub'));
+      }
       return;
     }
+    pintarCita(v);
+    if (docs && docs.falta.length) pintarDocumentos(v, docs);
+  }
+
+  function pintarCita(v) {
 
     if (estado.cita && !cambiando) { pintarConfirmada(v); return; }
 
@@ -138,6 +164,111 @@
     accion.appendChild(confirmacion);
     v.appendChild(accion);
     if (huecoElegido) confirmacion.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* ---------- Documentación: lo que falta y botones para subirlo ---------- */
+
+  function pintarDocumentos(v, docs) {
+    var p = texto('div', '', 'panel');
+    p.style.marginTop = '20px';
+    p.appendChild(texto('h2', 'Documentación que necesita el perito'));
+    if (avisoDocs) p.appendChild(texto('div', avisoDocs, 'ok'));
+    if (errorDocs) p.appendChild(texto('div', errorDocs, 'aviso'));
+    if (!docs.falta.length) p.appendChild(texto('p', 'Ahora mismo no falta nada. Si quiere enviar otro documento, puede subirlo aquí.'));
+    docs.falta.forEach(function (d) {
+      var fila = texto('div', '', 'doc');
+      fila.appendChild(texto('span', d.texto));
+      fila.appendChild(botonSubir(subiendo && subiendo.clave === d.clave ? 'Subiendo ' + (subiendo.n + 1) + ' de ' + subiendo.total + '…' : 'Subir', 'btn principal', d.clave));
+      p.appendChild(fila);
+    });
+    var otro = botonSubir(subiendo && subiendo.clave === '' ? 'Subiendo ' + (subiendo.n + 1) + ' de ' + subiendo.total + '…' : 'Subir otro documento', 'btn', '');
+    otro.style.marginTop = '12px';
+    p.appendChild(otro);
+    p.appendChild(texto('p', 'Puede subir PDF o fotos (también hacerlas con el móvil), varios a la vez. Si lo prefiere, también puede enviarlo por WhatsApp al perito.', 'nota'));
+    v.appendChild(p);
+  }
+
+  function botonSubir(rotulo, clase, clave) {
+    var b = boton(rotulo, clase, null, function () {
+      var entrada = document.createElement('input');
+      entrada.type = 'file';
+      entrada.accept = 'application/pdf,image/*';
+      entrada.multiple = true;
+      entrada.addEventListener('change', function () { subirArchivos(clave, entrada.files); });
+      entrada.click();
+    });
+    b.disabled = !!subiendo;
+    return b;
+  }
+
+  function subirArchivos(clave, archivos) {
+    var lista = [].slice.call(archivos || []);
+    if (!lista.length) return;
+    subiendo = { clave: clave, n: 0, total: lista.length };
+    avisoDocs = ''; errorDocs = '';
+    pintar();
+    var i = 0;
+    var parar = function (mensaje) { subiendo = null; errorDocs = mensaje; pintar(); };
+    (function siguiente() {
+      prepararArchivo(lista[i]).then(function (a) {
+        return fetch(API, {
+          method: 'POST',
+          credentials: 'omit',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ t: TOKEN, accion: 'subir', doc: clave, nombre: a.nombre, tipo: a.tipo, datos: a.datos, ultimo: i === lista.length - 1 })
+        }).then(function (r) { return r.json(); });
+      }).then(function (r) {
+        if (r.ok === false) {
+          if (r.dias) estado = r;
+          parar(AVISOS_DOCS[r.motivo] || AVISOS_DOCS.error);
+          return;
+        }
+        i++;
+        if (i < lista.length) { subiendo.n = i; pintar(); siguiente(); return; }
+        estado = r; subiendo = null;
+        avisoDocs = 'Recibido' + (lista.length > 1 ? ' (' + lista.length + ' archivos)' : '') + ': ' + r.subido + '. Muchas gracias.';
+        pintar();
+      }).catch(function (e) {
+        parar(e && e.motivo ? AVISOS_DOCS[e.motivo] : 'No se ha podido conectar. Compruebe su conexión e inténtelo de nuevo.');
+      });
+    })();
+  }
+
+  /** Las fotos grandes se reducen en el móvil antes de enviarlas; los PDF van tal cual. */
+  function prepararArchivo(f) {
+    var tipo = f.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : '');
+    var leer = function (blob, t) {
+      return new Promise(function (ok, mal) {
+        var r = new FileReader();
+        r.onload = function () { ok({ nombre: f.name, tipo: t, datos: String(r.result).split(',')[1] || '' }); };
+        r.onerror = function () { mal({ motivo: 'error' }); };
+        r.readAsDataURL(blob);
+      });
+    };
+    if (/^image\/(jpeg|png|webp)$/.test(tipo) && f.size > 1.5 * 1024 * 1024) {
+      return reducir(f).then(function (b) { return leer(b, 'image/jpeg'); }, function () {
+        return f.size > MAX_ARCHIVO ? Promise.reject({ motivo: 'grande' }) : leer(f, tipo);
+      });
+    }
+    if (f.size > MAX_ARCHIVO) return Promise.reject({ motivo: 'grande' });
+    return leer(f, tipo);
+  }
+
+  function reducir(f) {
+    return new Promise(function (ok, mal) {
+      var img = new Image();
+      var url = URL.createObjectURL(f);
+      img.onload = function () {
+        var escala = Math.min(1, 2400 / Math.max(img.width, img.height));
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.width * escala); c.height = Math.round(img.height * escala);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { if (b) ok(b); else mal(); }, 'image/jpeg', 0.82);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); mal(); };
+      img.src = url;
+    });
   }
 
   // Las visitas presenciales se citan en un intervalo de una hora.
