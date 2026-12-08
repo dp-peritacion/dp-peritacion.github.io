@@ -114,7 +114,8 @@
       return;
     }
     pintarCita(v);
-    if (docs && docs.falta.length) pintarDocumentos(v, docs);
+    // Tras subir lo último que faltaba, el apartado se queda para que el asegurado vea qué ha llegado y qué no.
+    if ((docs && docs.falta.length) || subiendo || avisoDocs || errorDocs) pintarDocumentos(v, docs || { falta: [] });
   }
 
   function pintarCita(v) {
