@@ -57,13 +57,16 @@
   var TOKEN = new URLSearchParams(location.search).get('t') || '';
   var estado = null, diaElegido = null, huecoElegido = null, cambiando = false, aviso = '';
   var subiendo = null, avisoDocs = '', errorDocs = '';
-  var MAX_ARCHIVO = 10 * 1024 * 1024;
+  var MAX_ARCHIVO = 25 * 1024 * 1024;
   var AVISOS_DOCS = {
-    formato: 'Ese tipo de archivo no se admite. Suba un PDF o una foto.',
-    grande: 'El archivo es demasiado grande (máximo 10 MB).',
-    no_subida: 'Este expediente ya no admite documentos. Contacte con el perito por WhatsApp.',
-    saturado: 'Ha subido muchos archivos seguidos. Inténtelo de nuevo más tarde o envíelos por WhatsApp.',
-    error: 'No se ha podido guardar el archivo. Inténtelo de nuevo.'
+    formato: 'no es un PDF ni una foto',
+    grande: 'es demasiado grande (máximo 25 MB)',
+    no_subida: 'el expediente ya no admite documentos',
+    saturado: 'demasiados archivos seguidos; inténtelo más tarde',
+    enlace: 'el enlace no es válido',
+    error: 'no se ha podido guardar',
+    conexion: 'no se ha podido enviar (revise la conexión)',
+    lectura: 'no se ha podido leer en el móvil'
   };
 
   var AVISOS = {
@@ -190,48 +193,84 @@
 
   function botonSubir(rotulo, clase, clave) {
     var b = boton(rotulo, clase, null, function () {
+      // El selector tiene que estar en la página: en el iPhone, si no lo está, a veces no avisa de los archivos elegidos.
+      var vieja = document.getElementById('selector-archivos');
+      if (vieja) vieja.parentNode.removeChild(vieja);
       var entrada = document.createElement('input');
       entrada.type = 'file';
+      entrada.id = 'selector-archivos';
       entrada.accept = 'application/pdf,image/*';
       entrada.multiple = true;
-      entrada.addEventListener('change', function () { subirArchivos(clave, entrada.files); });
+      entrada.style.position = 'fixed'; entrada.style.left = '-1000px'; entrada.style.opacity = '0';
+      document.body.appendChild(entrada);
+      entrada.addEventListener('change', function () {
+        var archivos = [].slice.call(entrada.files || []);
+        if (entrada.parentNode) entrada.parentNode.removeChild(entrada);
+        subirArchivos(clave, archivos);
+      });
       entrada.click();
     });
     b.disabled = !!subiendo;
     return b;
   }
 
+  /** Sube uno a uno. Si alguno falla se sigue con los demás y al final se dice qué ha llegado y qué no. */
   function subirArchivos(clave, archivos) {
     var lista = [].slice.call(archivos || []);
     if (!lista.length) return;
     subiendo = { clave: clave, n: 0, total: lista.length };
     avisoDocs = ''; errorDocs = '';
     pintar();
-    var i = 0;
-    var parar = function (mensaje) { subiendo = null; errorDocs = mensaje; pintar(); };
+    var ok = [], mal = [], recibido = '', i = 0;
+    function enviar(a, ultimo) {
+      var cuerpo = JSON.stringify({ t: TOKEN, accion: 'subir', doc: clave, nombre: a.nombre, tipo: a.tipo, datos: a.datos, ultimo: ultimo });
+      var intento = function () {
+        return fetch(API, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: cuerpo })
+          .then(function (r) { return r.json(); });
+      };
+      // Un corte de red puntual: se reintenta una vez.
+      return intento().catch(function () { return intento(); }).catch(function () { return Promise.reject({ motivo: 'conexion' }); });
+    }
+    function terminar() {
+      subiendo = null;
+      if (ok.length) avisoDocs = (ok.length > 1 ? 'Recibidos ' + ok.length + ' archivos' : 'Recibido') + (recibido ? ' (' + recibido + ')' : '') + ': ' + ok.join(', ') + '. Muchas gracias.';
+      if (mal.length) {
+        errorDocs = (ok.length ? 'No se ' + (mal.length > 1 ? 'han' : 'ha') + ' podido subir ' + (mal.length > 1 ? 'estos archivos' : 'este archivo') + ': ' : 'No se ha podido subir: ') +
+          mal.map(function (m) { return m.nombre + ' (' + (AVISOS_DOCS[m.motivo] || AVISOS_DOCS.error) + ')'; }).join('; ') +
+          '. Puede intentarlo de nuevo o enviárselo al perito por WhatsApp. El perito ya ha recibido un aviso.';
+      }
+      pintar();
+    }
     (function siguiente() {
-      prepararArchivo(lista[i]).then(function (a) {
-        return fetch(API, {
-          method: 'POST',
-          credentials: 'omit',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ t: TOKEN, accion: 'subir', doc: clave, nombre: a.nombre, tipo: a.tipo, datos: a.datos, ultimo: i === lista.length - 1 })
-        }).then(function (r) { return r.json(); });
-      }).then(function (r) {
+      if (i >= lista.length) { terminar(); return; }
+      var f = lista[i];
+      var ultimo = i === lista.length - 1;
+      prepararArchivo(f).then(function (a) { return enviar(a, ultimo); }).then(function (r) {
         if (r.ok === false) {
           if (r.dias) estado = r;
-          parar(AVISOS_DOCS[r.motivo] || AVISOS_DOCS.error);
-          return;
+          return Promise.reject({ motivo: r.motivo, servidor: true });
         }
-        i++;
-        if (i < lista.length) { subiendo.n = i; pintar(); siguiente(); return; }
-        estado = r; subiendo = null;
-        avisoDocs = 'Recibido' + (lista.length > 1 ? ' (' + lista.length + ' archivos)' : '') + ': ' + r.subido + '. Muchas gracias.';
-        pintar();
+        estado = r; ok.push(f.name); recibido = r.subido || recibido;
       }).catch(function (e) {
-        parar(e && e.motivo ? AVISOS_DOCS[e.motivo] : 'No se ha podido conectar. Compruebe su conexión e inténtelo de nuevo.');
+        var motivo = (e && e.motivo) || 'error';
+        mal.push({ nombre: f.name, motivo: motivo });
+        if (!(e && e.servidor)) informarFallo(motivo, f);
+        if (motivo === 'no_subida' || motivo === 'saturado' || motivo === 'enlace') i = lista.length;
+      }).then(function () {
+        i++;
+        if (subiendo && i < lista.length) { subiendo.n = i; pintar(); }
+        siguiente();
       });
     })();
+  }
+
+  /** Lo que falla en el móvil no llega al servidor: se le avisa aparte para que el perito se entere. */
+  function informarFallo(motivo, f) {
+    try {
+      fetch(API, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ t: TOKEN, accion: 'fallo', motivo: motivo, nombre: f && f.name, tipo: f && f.type, tamano: f && f.size, navegador: navigator.userAgent.slice(0, 160) }) })
+        .catch(function () {});
+    } catch (err) {}
   }
 
   /** Las fotos grandes se reducen en el móvil antes de enviarlas; los PDF van tal cual. */
@@ -241,11 +280,11 @@
       return new Promise(function (ok, mal) {
         var r = new FileReader();
         r.onload = function () { ok({ nombre: f.name, tipo: t, datos: String(r.result).split(',')[1] || '' }); };
-        r.onerror = function () { mal({ motivo: 'error' }); };
+        r.onerror = function () { mal({ motivo: 'lectura' }); };
         r.readAsDataURL(blob);
       });
     };
-    if (/^image\/(jpeg|png|webp)$/.test(tipo) && f.size > 1.5 * 1024 * 1024) {
+    if (/^image\/(jpeg|png|webp|heic|heif)$/.test(tipo) && f.size > 1.5 * 1024 * 1024) {
       return reducir(f).then(function (b) { return leer(b, 'image/jpeg'); }, function () {
         return f.size > MAX_ARCHIVO ? Promise.reject({ motivo: 'grande' }) : leer(f, tipo);
       });
